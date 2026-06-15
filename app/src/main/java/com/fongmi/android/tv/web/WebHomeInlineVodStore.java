@@ -87,7 +87,7 @@ public class WebHomeInlineVodStore {
         Map<String, String> result = HeaderPolicy.withDefaultUa(headerSpec.headers);
         boolean hasCookie = hasHeader(result, HttpHeaders.COOKIE);
         if (headerSpec.includeCookies && !hasCookie) {
-            String cookie = CookieBridge.get(url);
+            String cookie = CookieBridge.fetchCookie(url);
             if (!TextUtils.isEmpty(cookie)) result.put("Cookie", cookie);
         }
         addBrowserCodeHeader(result);

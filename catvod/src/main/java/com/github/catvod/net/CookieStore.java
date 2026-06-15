@@ -45,6 +45,10 @@ public class CookieStore {
         return COOKIES.getOrDefault(host.toLowerCase(Locale.ROOT), "");
     }
 
+    public static void clear() {
+        COOKIES.clear();
+    }
+
     public static String find(String keyword) {
         String key = keyword == null ? "" : keyword.toLowerCase(Locale.ROOT);
         StringBuilder builder = new StringBuilder();

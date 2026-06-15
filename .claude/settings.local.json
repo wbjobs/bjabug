@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(xargs grep:*)",
+      "Bash(find /e/claudeCoding/my-worktrees/bjabug-5/qwen-bench-bjabug-5-qwen-20260615-082153 -path */catvod/net/OkCookie* -o -path */net/OkCookie* -o -name *CookieJar*)",
+      "Bash(./gradlew assembleDebug)",
+      "Bash(gradle --version)"
+    ]
+  }
+}
