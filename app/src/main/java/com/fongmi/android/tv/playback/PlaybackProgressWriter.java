@@ -122,29 +122,46 @@ public final class PlaybackProgressWriter {
         if (input.isAllScope()) {
             if (!input.confirm) return PlaybackProgressApplyResult.failed(input, "全量清理需要confirm=true");
             affected = dao.delete(cid);
+            AppDatabase.get().getTrackDao().deleteAll();
             if (affected > 0) RefreshEvent.history();
             return affected > 0 ? PlaybackProgressApplyResult.deleted(input, "", affected) : PlaybackProgressApplyResult.skipped(input, "", "本地记录不存在");
         }
         if (!TextUtils.isEmpty(historyKey)) {
-            affected = dao.delete(cid, historyKey);
+            String[] parts = historyKey.split(AppDatabase.SYMBOL);
+            if (parts.length >= 3) {
+                affected = dao.delete(cid, historyKey);
+                AppDatabase.get().getTrackDao().delete(historyKey);
+            } else if (parts.length == 2) {
+                affected = deleteShow(cid, parts[0], parts[1]);
+            } else {
+                return PlaybackProgressApplyResult.failed(input, "historyKey 格式不合法");
+            }
             if (affected > 0) RefreshEvent.history();
             return affected > 0 ? PlaybackProgressApplyResult.deleted(input, historyKey, affected) : PlaybackProgressApplyResult.skipped(input, historyKey, "本地记录不存在");
         }
         if (!TextUtils.isEmpty(input.siteKey) && !TextUtils.isEmpty(input.vodId)) {
             String baseKey = input.siteKey + AppDatabase.SYMBOL + input.vodId;
-            affected = dao.delete(cid, baseKey);
-            affected += dao.deleteByKeyPrefix(cid, baseKey + AppDatabase.SYMBOL);
+            affected = deleteShow(cid, input.siteKey, input.vodId);
             if (affected > 0) RefreshEvent.history();
             return affected > 0 ? PlaybackProgressApplyResult.deleted(input, baseKey, affected) : PlaybackProgressApplyResult.skipped(input, baseKey, "本地记录不存在");
         }
         if (!TextUtils.isEmpty(input.siteKey) && (input.isSiteScope() || input.confirm)) {
             String prefix = input.siteKey + AppDatabase.SYMBOL;
             affected = dao.deleteByKeyPrefix(cid, prefix);
+            AppDatabase.get().getTrackDao().deleteByKeyPrefix(prefix);
             if (affected > 0) RefreshEvent.history();
             return affected > 0 ? PlaybackProgressApplyResult.deleted(input, prefix, affected) : PlaybackProgressApplyResult.skipped(input, prefix, "本地记录不存在");
         }
         if (!TextUtils.isEmpty(input.siteKey)) return PlaybackProgressApplyResult.failed(input, "按站点清理需要scope=site或confirm=true");
         return PlaybackProgressApplyResult.failed(input, "historyKey、siteKey+vodId或siteKey不能为空");
+    }
+
+    private static int deleteShow(int cid, String siteKey, String vodId) {
+        String baseKey = siteKey + AppDatabase.SYMBOL + vodId;
+        String prefix = baseKey + AppDatabase.SYMBOL;
+        int affected = AppDatabase.get().getHistoryDao().deleteByKeyPrefix(cid, prefix);
+        affected += AppDatabase.get().getTrackDao().deleteByKeyPrefix(prefix);
+        return affected;
     }
 
     private static History findLocal(int cid, PlaybackProgressInput input, String key) {
