@@ -325,7 +325,10 @@ public class LoginStateSync {
         List<Entry> result = new ArrayList<>();
         for (String path : learnedPaths()) {
             try {
-                collect(fileForPath(path), path, result, false);
+                Parsed parsed = parse(path);
+                if (parsed == null) continue;
+                File file = parsed.relative.isEmpty() ? parsed.root : new File(parsed.root, parsed.relative).getCanonicalFile();
+                collect(file, parsed.root, parsed.key, result, false);
             } catch (Exception ignored) {
             }
         }
@@ -334,27 +337,30 @@ public class LoginStateSync {
 
     private static List<Entry> snapshotEntries() {
         List<Entry> result = new ArrayList<>();
-        collect(appRoot(), ROOT_APP, result, true);
+        collect(appRoot(), appRoot(), ROOT_APP, result, true);
         for (String path : externalLearningPaths()) {
             try {
-                collect(fileForPath(path), path, result, true);
+                Parsed parsed = parse(path);
+                if (parsed == null) continue;
+                collect(parsed.root, parsed.root, parsed.key, result, true);
             } catch (Exception ignored) {
             }
         }
         return dedupe(result);
     }
 
-    private static void collect(File file, String path, List<Entry> result, boolean excludeNoise) {
+    private static void collect(File file, File canonicalRoot, String key, List<Entry> result, boolean excludeNoise) {
         try {
-            path = normalize(path);
-            Parsed parsed = parse(path);
-            if (parsed == null || !file.exists()) return;
+            if (!file.exists()) return;
             File current = file.getCanonicalFile();
-            if (!inside(parsed.root, current) || (excludeNoise && isExcludedFromSnapshot(path, current))) return;
+            if (!inside(canonicalRoot, current)) return;
+            String path = relative(canonicalRoot, key, current);
+            if (path.isEmpty()) return;
+            if (excludeNoise && isExcludedFromSnapshot(path, current)) return;
             if (current.isDirectory()) {
                 File[] children = current.listFiles();
                 if (children == null) return;
-                for (File child : children) collect(child, path + "/" + child.getName(), result, excludeNoise);
+                for (File child : children) collect(child, canonicalRoot, key, result, excludeNoise);
                 return;
             }
             if (!current.isFile() || !isSafePath(path)) return;
@@ -801,20 +807,34 @@ public class LoginStateSync {
         }
     }
 
+    private static File cachedAppRoot;
+    private static File cachedSdcardRoot;
+
     private static File appRoot() {
-        try {
-            return new File(App.get().getApplicationInfo().dataDir).getCanonicalFile();
-        } catch (Exception e) {
-            return new File(App.get().getApplicationInfo().dataDir);
+        if (cachedAppRoot == null) {
+            try {
+                cachedAppRoot = new File(App.get().getApplicationInfo().dataDir).getCanonicalFile();
+            } catch (Exception e) {
+                cachedAppRoot = new File(App.get().getApplicationInfo().dataDir);
+            }
         }
+        return cachedAppRoot;
     }
 
     private static File sdcardRoot() {
-        try {
-            return Path.root().getCanonicalFile();
-        } catch (Exception e) {
-            return Path.root();
+        if (cachedSdcardRoot == null) {
+            try {
+                cachedSdcardRoot = Path.root().getCanonicalFile();
+            } catch (Exception e) {
+                cachedSdcardRoot = Path.root();
+            }
         }
+        return cachedSdcardRoot;
+    }
+
+    static void resetRoots() {
+        cachedAppRoot = null;
+        cachedSdcardRoot = null;
     }
 
     private static File fileForPath(String path) throws IOException {
@@ -883,13 +903,11 @@ public class LoginStateSync {
 
     private static String normalize(String path) {
         if (path == null) return "";
-        String appRoot = appRoot().getAbsolutePath().replace('\\', '/');
-        String dataRoot = new File(App.get().getApplicationInfo().dataDir).getAbsolutePath().replace('\\', '/');
-        String sdcardRoot = sdcardRoot().getAbsolutePath().replace('\\', '/');
+        String appRootPath = appRoot().getAbsolutePath().replace('\\', '/');
+        String sdcardRootPath = sdcardRoot().getAbsolutePath().replace('\\', '/');
         String value = path.trim().replace('\\', '/').replace("file://", "");
-        if (value.startsWith(appRoot)) value = ROOT_APP + "/" + value.substring(appRoot.length());
-        else if (value.startsWith(dataRoot)) value = ROOT_APP + "/" + value.substring(dataRoot.length());
-        else if (value.startsWith(sdcardRoot)) value = ROOT_SDCARD + "/" + value.substring(sdcardRoot.length());
+        if (matchesRoot(value, appRootPath)) value = ROOT_APP + "/" + value.substring(appRootPath.length());
+        else if (matchesRoot(value, sdcardRootPath)) value = ROOT_SDCARD + "/" + value.substring(sdcardRootPath.length());
         else if (value.startsWith(ROOT_APP + ":")) value = ROOT_APP + "/" + value.substring((ROOT_APP + ":").length());
         else if (value.startsWith(ROOT_SDCARD + ":")) value = ROOT_SDCARD + "/" + value.substring((ROOT_SDCARD + ":").length());
         while (value.startsWith("/")) value = value.substring(1);
@@ -897,7 +915,12 @@ public class LoginStateSync {
         if (value.isEmpty() || ".".equals(value) || value.equals("..") || value.contains("../") || value.contains("/..")) return "";
         if (value.equals(ROOT_APP) || value.startsWith(ROOT_APP + "/")) return clean(ROOT_APP, value.substring(ROOT_APP.length()));
         if (value.equals(ROOT_SDCARD) || value.startsWith(ROOT_SDCARD + "/")) return clean(ROOT_SDCARD, value.substring(ROOT_SDCARD.length()));
-        return clean(ROOT_APP, value);
+        return "";
+    }
+
+    private static boolean matchesRoot(String value, String root) {
+        if (value.equals(root)) return true;
+        return value.startsWith(root + "/");
     }
 
     private static String clean(String key, String relative) {
