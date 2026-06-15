@@ -85,7 +85,14 @@ public final class PlaybackProgressWriter {
         if (cid <= 0) return PlaybackProgressApplyResult.skipped(input, input.historyKey, "接口不匹配", 0);
         String key = input.targetHistoryKey(cid);
         History local = findLocal(cid, input, key);
-        if (local != null && input.updatedAt <= local.getCreateTime()) {
+        boolean exactKeyMatch = local != null && TextUtils.equals(local.getKey(), key);
+        if (local != null && !exactKeyMatch) {
+            if (input.updatedAt <= local.getCreateTime()) {
+                return PlaybackProgressApplyResult.skipped(input, local.getKey(), "远端记录不新于本地", local.getCreateTime());
+            }
+            local = null;
+        }
+        if (exactKeyMatch && input.updatedAt <= local.getCreateTime()) {
             return PlaybackProgressApplyResult.skipped(input, local.getKey(), "远端记录不新于本地", local.getCreateTime());
         }
         History history = local == null ? new History() : local.copy();
@@ -159,6 +166,7 @@ public final class PlaybackProgressWriter {
     }
 
     private static History bestEpisodeMatch(List<History> items, PlaybackProgressInput input) {
+        for (History item : items) if (!TextUtils.isEmpty(input.flag) && !TextUtils.isEmpty(input.episodeUrl) && TextUtils.equals(input.flag, item.getVodFlag()) && TextUtils.equals(input.episodeUrl, item.getEpisodeUrl())) return item;
         for (History item : items) if (!TextUtils.isEmpty(input.episodeUrl) && TextUtils.equals(input.episodeUrl, item.getEpisodeUrl())) return item;
         for (History item : items) if (!TextUtils.isEmpty(input.flag) && TextUtils.equals(input.flag, item.getVodFlag()) && TextUtils.equals(input.episodeName, item.getVodRemarks())) return item;
         for (History item : items) if (TextUtils.equals(input.episodeName, item.getVodRemarks())) return item;
