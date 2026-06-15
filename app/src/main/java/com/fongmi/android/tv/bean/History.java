@@ -367,6 +367,17 @@ public class History implements Diffable<History> {
         return this;
     }
 
+    public int deleteShow() {
+        String[] parts = getKey().split(AppDatabase.SYMBOL);
+        if (parts.length < 2) return delete().getKey() != null ? 1 : 0;
+        String baseKey = parts[0] + AppDatabase.SYMBOL + parts[1];
+        String prefix = baseKey + AppDatabase.SYMBOL;
+        int affected = AppDatabase.get().getHistoryDao()
+            .deleteByKeyPrefix(VodConfig.getCid(), prefix);
+        affected += AppDatabase.get().getTrackDao().deleteByKeyPrefix(prefix);
+        return affected;
+    }
+
     public void findEpisode(List<Flag> flags) {
         if (flags.isEmpty()) return;
         setVodFlag(flags.get(0).getFlag());
