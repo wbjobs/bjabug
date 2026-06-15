@@ -58,6 +58,7 @@ public final class PlaybackProgressWriter {
         }
         for (PlaybackProgressInput input : inputs) {
             input.normalize();
+            input.cid = 0; // source-device Config id is not portable; resolve via configKey or current config
             if (config != null && !config.matchesSite(input.siteKey)) {
                 batch.add(PlaybackProgressApplyResult.skipped(input, input.targetHistoryKey(targetCid(input)), "站点不匹配", 0));
             } else if (!TextUtils.isEmpty(input.configKey) && targetCid(input) <= 0) {

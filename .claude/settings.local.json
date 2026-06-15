@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./gradlew :app:compileLeanbackDebugJavaWithJavac --offline)",
+      "Bash(command -v gradle)",
+      "Bash(gradle --version)"
+    ]
+  }
+}

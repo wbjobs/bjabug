@@ -114,8 +114,9 @@ public class PlaybackProgressInput {
 
     public String targetHistoryKey(int cid) {
         normalize();
-        if (!TextUtils.isEmpty(configKey) && !TextUtils.isEmpty(siteKey) && !TextUtils.isEmpty(vodId)) return siteKey + AppDatabase.SYMBOL + vodId + AppDatabase.SYMBOL + cid;
-        if (validHistoryKey(historyKey)) return historyKey;
+        if (TextUtils.isEmpty(siteKey) || TextUtils.isEmpty(vodId)) {
+            if (validHistoryKey(historyKey)) return historyKey;
+        }
         return siteKey + AppDatabase.SYMBOL + vodId + AppDatabase.SYMBOL + cid;
     }
 
