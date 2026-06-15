@@ -882,22 +882,46 @@ public class LoginStateSync {
     }
 
     private static String normalize(String path) {
+        String appCanonical = appRoot().getAbsolutePath().replace('\\', '/');
+        String appRaw = new File(App.get().getApplicationInfo().dataDir).getAbsolutePath().replace('\\', '/');
+        String sdcardCanonical = sdcardRoot().getAbsolutePath().replace('\\', '/');
+        String sdcardRaw = Path.root().getAbsolutePath().replace('\\', '/');
+        return normalize(path, appCanonical, appRaw, sdcardCanonical, sdcardRaw);
+    }
+
+    static String normalize(String path, String appCanonical, String appRaw, String sdcardCanonical, String sdcardRaw) {
         if (path == null) return "";
-        String appRoot = appRoot().getAbsolutePath().replace('\\', '/');
-        String dataRoot = new File(App.get().getApplicationInfo().dataDir).getAbsolutePath().replace('\\', '/');
-        String sdcardRoot = sdcardRoot().getAbsolutePath().replace('\\', '/');
         String value = path.trim().replace('\\', '/').replace("file://", "");
-        if (value.startsWith(appRoot)) value = ROOT_APP + "/" + value.substring(appRoot.length());
-        else if (value.startsWith(dataRoot)) value = ROOT_APP + "/" + value.substring(dataRoot.length());
-        else if (value.startsWith(sdcardRoot)) value = ROOT_SDCARD + "/" + value.substring(sdcardRoot.length());
-        else if (value.startsWith(ROOT_APP + ":")) value = ROOT_APP + "/" + value.substring((ROOT_APP + ":").length());
-        else if (value.startsWith(ROOT_SDCARD + ":")) value = ROOT_SDCARD + "/" + value.substring((ROOT_SDCARD + ":").length());
+        boolean absolute = value.startsWith("/");
+        String mapped = stripRoot(value, appCanonical, ROOT_APP);
+        if (mapped == null) mapped = stripRoot(value, appRaw, ROOT_APP);
+        if (mapped == null) mapped = stripRoot(value, sdcardCanonical, ROOT_SDCARD);
+        if (mapped == null) mapped = stripRoot(value, sdcardRaw, ROOT_SDCARD);
+        if (mapped == null) mapped = stripRoot(value, "/sdcard", ROOT_SDCARD);
+        if (mapped == null) mapped = stripRoot(value, "/storage/self/primary", ROOT_SDCARD);
+        if (mapped == null) mapped = stripRoot(value, "/storage/emulated/0", ROOT_SDCARD);
+        if (mapped == null) mapped = stripScheme(value, ROOT_APP);
+        if (mapped == null) mapped = stripScheme(value, ROOT_SDCARD);
+        if (mapped != null) value = mapped;
         while (value.startsWith("/")) value = value.substring(1);
         while (value.endsWith("/")) value = value.substring(0, value.length() - 1);
         if (value.isEmpty() || ".".equals(value) || value.equals("..") || value.contains("../") || value.contains("/..")) return "";
         if (value.equals(ROOT_APP) || value.startsWith(ROOT_APP + "/")) return clean(ROOT_APP, value.substring(ROOT_APP.length()));
         if (value.equals(ROOT_SDCARD) || value.startsWith(ROOT_SDCARD + "/")) return clean(ROOT_SDCARD, value.substring(ROOT_SDCARD.length()));
-        return clean(ROOT_APP, value);
+        return absolute ? "" : clean(ROOT_APP, value);
+    }
+
+    private static String stripRoot(String value, String root, String key) {
+        if (root == null || root.isEmpty()) return null;
+        if (value.equals(root)) return key;
+        if (value.startsWith(root + "/")) return key + "/" + value.substring(root.length() + 1);
+        return null;
+    }
+
+    private static String stripScheme(String value, String key) {
+        String scheme = key + ":";
+        if (value.startsWith(scheme)) return key + "/" + value.substring(scheme.length());
+        return null;
     }
 
     private static String clean(String key, String relative) {

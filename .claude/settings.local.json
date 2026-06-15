@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \":*)",
+      "Bash(./gradlew :app:testLeanbackArm64_v8aDebugUnitTest --tests \"com.fongmi.android.tv.utils.LoginStateSyncPathTest\" --console=plain)",
+      "Bash(gradle --version)",
+      "Read(//d/.gradle/wrapper/dists/**)",
+      "Read(//d/.gradle/wrapper/dists/gradle-9.5.1-bin/**)",
+      "Read(//d/.gradle/caches//**)",
+      "Read(//d/.gradle/caches/modules-2/files-2.1/junit/junit/**)",
+      "Bash(java -version)",
+      "Read(//d/.gradle/**)",
+      "Read(//d/developsoftware/**)",
+      "Read(//d/developsoftware/IntelliJ IDEA 2024.1/jbr/**)",
+      "Read(//d/developsoftware/PyCharm 2024.1/jbr/**)",
+      "Bash(for d:*)",
+      "Bash(do echo:*)",
+      "Read(//e/claudeCoding/my-worktrees/bjabug-4/opus-bench-bjabug-4-opus-20260615-082153/$d/**)",
+      "Bash(done)",
+      "Bash(env)",
+      "Bash(\"/d/developsoftware/jdk21/bin/java\" -version)",
+      "Bash(ls /d/developsoftware/jdk21/bin/javac*)",
+      "Bash(rm -f \"/d/.gradle/wrapper/dists/gradle-9.5.1-bin/iq79hdu3mqx29lgffhp8bfmx/gradle-9.5.1-bin.zip.part\" \"/d/.gradle/wrapper/dists/gradle-9.5.1-bin/iq79hdu3mqx29lgffhp8bfmx/gradle-9.5.1-bin.zip.lck\")",
+      "Bash(JAVA_HOME=\"/d/developsoftware/jdk21\" PATH=\"/d/developsoftware/jdk21/bin:$PATH\" ./gradlew --version --console=plain)",
+      "Bash(\"/d/developsoftware/jdk21/bin/javac.exe\" NormalizeCheck.java)",
+      "Bash(\"/d/developsoftware/jdk21/bin/java.exe\" NormalizeCheck)"
+    ]
+  }
+}
