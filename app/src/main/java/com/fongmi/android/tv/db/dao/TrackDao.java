@@ -20,4 +20,10 @@ public abstract class TrackDao extends BaseDao<Track> {
 
     @Query("DELETE FROM Track WHERE `key` = :key")
     public abstract void delete(String key);
+
+    @Query("DELETE FROM Track WHERE `key` LIKE :keyPrefix || '%'")
+    public abstract int deleteByKeyPrefix(String keyPrefix);
+
+    @Query("DELETE FROM Track")
+    public abstract int deleteAll();
 }
