@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./gradlew :app:compileLeanbackDebugJavaWithJavac --console=plain)",
+      "Bash(gradle -v)"
+    ]
+  }
+}

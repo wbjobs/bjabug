@@ -9,6 +9,7 @@ import com.fongmi.android.tv.db.dao.HistoryDao;
 import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.setting.Setting;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public final class PlaybackProgressWriter {
@@ -118,20 +119,20 @@ public final class PlaybackProgressWriter {
         if (cid <= 0) return PlaybackProgressApplyResult.skipped(input, input.historyKey, "接口不匹配");
         HistoryDao dao = AppDatabase.get().getHistoryDao();
         int affected;
-        String historyKey = input.historyKey;
         if (input.isAllScope()) {
             if (!input.confirm) return PlaybackProgressApplyResult.failed(input, "全量清理需要confirm=true");
+            deleteTracks(dao.findByCid(cid));
             affected = dao.delete(cid);
             if (affected > 0) RefreshEvent.history();
             return affected > 0 ? PlaybackProgressApplyResult.deleted(input, "", affected) : PlaybackProgressApplyResult.skipped(input, "", "本地记录不存在");
         }
-        if (!TextUtils.isEmpty(historyKey)) {
-            affected = dao.delete(cid, historyKey);
-            if (affected > 0) RefreshEvent.history();
-            return affected > 0 ? PlaybackProgressApplyResult.deleted(input, historyKey, affected) : PlaybackProgressApplyResult.skipped(input, historyKey, "本地记录不存在");
-        }
-        if (!TextUtils.isEmpty(input.siteKey) && !TextUtils.isEmpty(input.vodId)) {
-            String baseKey = input.siteKey + AppDatabase.SYMBOL + input.vodId;
+        String baseKey = deriveBaseKey(input);
+        if (!TextUtils.isEmpty(baseKey)) {
+            List<History> rows = new ArrayList<>();
+            History base = dao.find(cid, baseKey);
+            if (base != null) rows.add(base);
+            rows.addAll(dao.findByKeyPrefix(cid, baseKey + AppDatabase.SYMBOL));
+            deleteTracks(rows);
             affected = dao.delete(cid, baseKey);
             affected += dao.deleteByKeyPrefix(cid, baseKey + AppDatabase.SYMBOL);
             if (affected > 0) RefreshEvent.history();
@@ -139,12 +140,34 @@ public final class PlaybackProgressWriter {
         }
         if (!TextUtils.isEmpty(input.siteKey) && (input.isSiteScope() || input.confirm)) {
             String prefix = input.siteKey + AppDatabase.SYMBOL;
+            deleteTracks(dao.findByKeyPrefix(cid, prefix));
             affected = dao.deleteByKeyPrefix(cid, prefix);
             if (affected > 0) RefreshEvent.history();
             return affected > 0 ? PlaybackProgressApplyResult.deleted(input, prefix, affected) : PlaybackProgressApplyResult.skipped(input, prefix, "本地记录不存在");
         }
+        if (!TextUtils.isEmpty(input.historyKey)) {
+            List<History> rows = new ArrayList<>();
+            History row = dao.find(cid, input.historyKey);
+            if (row != null) rows.add(row);
+            deleteTracks(rows);
+            affected = dao.delete(cid, input.historyKey);
+            if (affected > 0) RefreshEvent.history();
+            return affected > 0 ? PlaybackProgressApplyResult.deleted(input, input.historyKey, affected) : PlaybackProgressApplyResult.skipped(input, input.historyKey, "本地记录不存在");
+        }
         if (!TextUtils.isEmpty(input.siteKey)) return PlaybackProgressApplyResult.failed(input, "按站点清理需要scope=site或confirm=true");
         return PlaybackProgressApplyResult.failed(input, "historyKey、siteKey+vodId或siteKey不能为空");
+    }
+
+    private static String deriveBaseKey(PlaybackProgressDeleteInput input) {
+        String[] parts = TextUtils.isEmpty(input.historyKey) ? new String[0] : input.historyKey.split(AppDatabase.SYMBOL);
+        if (parts.length >= 2) return parts[0] + AppDatabase.SYMBOL + parts[1];
+        if (!TextUtils.isEmpty(input.siteKey) && !TextUtils.isEmpty(input.vodId)) return input.siteKey + AppDatabase.SYMBOL + input.vodId;
+        return "";
+    }
+
+    private static void deleteTracks(List<History> items) {
+        if (items == null) return;
+        for (History item : items) if (item != null && !TextUtils.isEmpty(item.getKey())) AppDatabase.get().getTrackDao().delete(item.getKey());
     }
 
     private static History findLocal(int cid, PlaybackProgressInput input, String key) {
