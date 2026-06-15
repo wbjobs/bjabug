@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mkdir -p \"E:/claudeCoding/_wht_tmp/src/com/fongmi/android/tv/playback\" \"E:/claudeCoding/_wht_tmp/out\")",
+      "Read(//e/claudeCoding/**)",
+      "Bash(git -C \"E:/claudeCoding/my-worktrees/bjabug-3/opus-bench-bjabug-3-opus-20260615-082153\" rev-parse --show-toplevel)",
+      "Bash(javac -d out src/com/fongmi/android/tv/playback/*.java)",
+      "Bash(java -cp out com.fongmi.android.tv.playback.Harness)",
+      "Bash(echo \"rc=$?\")",
+      "Bash(rm -rf out)",
+      "Bash(mkdir out:*)",
+      "Bash(for i:*)",
+      "Bash(do echo:*)",
+      "Bash(done)",
+      "Bash(mkdir -p lib)",
+      "Bash(curl -fsSL -o lib/junit-4.13.2.jar https://repo1.maven.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar)",
+      "Bash(curl -fsSL -o lib/hamcrest-core-1.3.jar https://repo1.maven.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar)",
+      "Bash(APP=\"E:/claudeCoding/my-worktrees/bjabug-3/opus-bench-bjabug-3-opus-20260615-082153/app\")",
+      "Bash(mkdir -p src2/com/fongmi/android/tv/playback)",
+      "Bash(cp \"$APP/src/main/java/com/fongmi/android/tv/playback/EndpointQueue.java\" src2/com/fongmi/android/tv/playback/)",
+      "Bash(cp \"$APP/src/test/java/com/fongmi/android/tv/playback/EndpointQueueTest.java\" src2/com/fongmi/android/tv/playback/)",
+      "Bash(rm -rf out2)",
+      "Bash(CP=\"lib/junit-4.13.2.jar;lib/hamcrest-core-1.3.jar\")",
+      "Bash(mkdir out2:*)",
+      "Bash(javac -cp \"$CP\" -d out2 src2/com/fongmi/android/tv/playback/*.java)",
+      "Bash(java -cp \"out2;$CP\" org.junit.runner.JUnitCore com.fongmi.android.tv.playback.EndpointQueueTest)"
+    ]
+  }
+}

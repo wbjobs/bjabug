@@ -3,7 +3,6 @@ package com.fongmi.android.tv.playback;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
-import com.fongmi.android.tv.utils.Task;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
 import com.google.gson.JsonObject;
@@ -24,7 +23,7 @@ public final class PlaybackWebhookSender {
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
 
     private final Map<String, Runnable> progressTasks = new ConcurrentHashMap<>();
-    private final Map<String, Object> endpointLocks = new ConcurrentHashMap<>();
+    private final EndpointQueue endpointQueue = new EndpointQueue();
 
     public void sendImmediate(PlaybackRecord record) {
         if (!ViewingRecordSyncStore.isEnabled()) return;
@@ -95,12 +94,9 @@ public final class PlaybackWebhookSender {
     }
 
     private void enqueue(WebhookConfig config, Delivery first, Delivery second) {
-        Task.execute(() -> {
-            Object lock = endpointLocks.computeIfAbsent(config.id, key -> new Object());
-            synchronized (lock) {
-                if (first != null && !TextUtils.isEmpty(first.payload)) deliver(config, first);
-                if (second != null && !TextUtils.isEmpty(second.payload)) deliver(config, second);
-            }
+        endpointQueue.submit(config.id, () -> {
+            if (first != null && !TextUtils.isEmpty(first.payload)) deliver(config, first);
+            if (second != null && !TextUtils.isEmpty(second.payload)) deliver(config, second);
         });
     }
 
