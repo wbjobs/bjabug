@@ -39,6 +39,7 @@ public class WebHomeExtensionRegistry {
     private final Map<String, State> states;
     private final List<String> events;
     private final Object lock;
+    private final Object loadLock;
 
     private List<WebHomeExtension> globalExtensions;
     private JsonElement globalSources;
@@ -57,6 +58,7 @@ public class WebHomeExtensionRegistry {
         this.states = new ConcurrentHashMap<>();
         this.events = new ArrayList<>();
         this.lock = new Object();
+        this.loadLock = new Object();
         this.globalExtensions = Collections.emptyList();
         this.globalBaseUrl = "";
         this.globalSignature = "";
@@ -96,7 +98,10 @@ public class WebHomeExtensionRegistry {
         }
         if (!hasGlobalSources() && WebHomeExtensionSourceStore.enabledCount() == 0 && isEmpty(site.getExtensions())) {
             ready.remove(siteKey);
-            installed.clear();
+            synchronized (lock) {
+                installed.clear();
+                states.clear();
+            }
             if (callback != null) App.post(callback);
             return;
         }
@@ -144,9 +149,38 @@ public class WebHomeExtensionRegistry {
         if (TextUtils.isEmpty(id)) return;
         Prefers.put(prefKey(id), enabled);
         ready.clear();
-        State state = state(id);
-        state.status = enabled ? "enabled" : "disabled";
-        state.reason = "";
+        Map<String, State> statesRef = states;
+        Map<String, WebHomeExtension> installedRef = installed;
+        State state = statesRef.get(id);
+        if (state != null) {
+            state.status = enabled ? "enabled" : "disabled";
+            state.reason = "";
+        }
+        boolean changed;
+        do {
+            changed = false;
+            for (Map.Entry<String, State> entry : statesRef.entrySet()) {
+                if (!"ready".equals(entry.getValue().status)) continue;
+                WebHomeExtension ext = installedRef.get(entry.getKey());
+                if (ext == null) continue;
+                for (String spec : ext.getDepends()) {
+                    String depId = ext.dependencyId(spec);
+                    if (depId.equals(id)) {
+                        entry.getValue().status = "pending";
+                        entry.getValue().reason = "";
+                        changed = true;
+                        break;
+                    }
+                    State depState = statesRef.get(depId);
+                    if (depState != null && "pending".equals(depState.status)) {
+                        entry.getValue().status = "pending";
+                        entry.getValue().reason = "";
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        } while (changed);
         event((enabled ? "enabled " : "disabled ") + id);
     }
 
@@ -157,13 +191,13 @@ public class WebHomeExtensionRegistry {
     }
 
     public Snapshot snapshot() {
-        List<Item> items = new ArrayList<>();
-        for (WebHomeExtension extension : installed.values()) {
-            State state = states.get(extension.getId());
-            items.add(new Item(extension, isExtensionEnabled(extension), state));
-        }
-        items.sort(Comparator.comparing(Item::sortKey));
         synchronized (lock) {
+            List<Item> items = new ArrayList<>();
+            for (WebHomeExtension extension : installed.values()) {
+                State state = states.get(extension.getId());
+                items.add(new Item(extension, isExtensionEnabled(extension), state));
+            }
+            items.sort(Comparator.comparing(Item::sortKey));
             return new Snapshot(
                     Setting.isWebHomeExtension(),
                     lastSiteKey,
@@ -203,45 +237,56 @@ public class WebHomeExtensionRegistry {
     }
 
     private List<WebHomeExtension> load(Site site) {
-        String siteKey = site.getKey();
-        List<WebHomeExtension> all = new ArrayList<>();
-        all.addAll(loadGlobalExtensions());
-        all.addAll(loadSiteExtensions(site));
-        all.addAll(loadUserExtensions(site));
-        installed.clear();
-        rememberInstalled(all);
+        synchronized (loadLock) {
+            String siteKey = site.getKey();
+            List<WebHomeExtension> all = new ArrayList<>();
+            all.addAll(loadGlobalExtensions());
+            all.addAll(loadSiteExtensions(site));
+            all.addAll(loadUserExtensions(site));
 
-        List<WebHomeExtension> matched = new ArrayList<>();
-        for (WebHomeExtension extension : dedupe(all)) {
-            State state = state(extension.getId());
-            state.siteKey = siteKey;
-            if (!extension.matches(siteKey)) {
-                state.status = "unmatched";
-                state.reason = "";
-            } else if (!isExtensionEnabled(extension)) {
-                state.status = "disabled";
-                state.reason = "";
-            } else {
-                matched.add(extension);
-                state.status = "matched";
+            Map<String, WebHomeExtension> newInstalled = new HashMap<>();
+            for (WebHomeExtension extension : all) {
+                if (extension != null) newInstalled.put(extension.getId(), extension);
+            }
+
+            Map<String, State> newStates = new ConcurrentHashMap<>();
+            List<WebHomeExtension> matched = new ArrayList<>();
+            for (WebHomeExtension extension : dedupe(all)) {
+                State state = newStates.computeIfAbsent(extension.getId(), State::new);
+                state.siteKey = siteKey;
+                if (!extension.matches(siteKey)) {
+                    state.status = "unmatched";
+                    state.reason = "";
+                } else if (!isExtensionEnabled(extension)) {
+                    state.status = "disabled";
+                    state.reason = "";
+                } else {
+                    matched.add(extension);
+                    state.status = "matched";
+                    state.reason = "";
+                }
+            }
+
+            List<WebHomeExtension> resolved = resolveDependencies(matched, newInstalled, newStates);
+            for (WebHomeExtension extension : resolved) {
+                State state = newStates.computeIfAbsent(extension.getId(), State::new);
+                state.status = "ready";
                 state.reason = "";
             }
-        }
 
-        List<WebHomeExtension> resolved = resolveDependencies(matched);
-        for (WebHomeExtension extension : resolved) {
-            State state = state(extension.getId());
-            state.status = "ready";
-            state.reason = "";
+            synchronized (lock) {
+                installed.clear();
+                installed.putAll(newInstalled);
+                states.clear();
+                states.putAll(newStates);
+                lastSiteKey = siteKey;
+                lastSourceCount = sourceCount(site);
+                lastMatchedCount = matched.size();
+                lastReadyCount = resolved.size();
+                lastPreparedAt = System.currentTimeMillis();
+            }
+            return resolved;
         }
-        synchronized (lock) {
-            lastSiteKey = siteKey;
-            lastSourceCount = sourceCount(site);
-            lastMatchedCount = matched.size();
-            lastReadyCount = resolved.size();
-            lastPreparedAt = System.currentTimeMillis();
-        }
-        return resolved;
     }
 
     private List<WebHomeExtension> loadGlobalExtensions() {
@@ -261,7 +306,6 @@ public class WebHomeExtensionRegistry {
             globalLoaded = true;
             event("global loaded " + result.size());
         }
-        rememberInstalled(result);
         return result;
     }
 
@@ -348,7 +392,7 @@ public class WebHomeExtensionRegistry {
         return result;
     }
 
-    private List<WebHomeExtension> resolveDependencies(List<WebHomeExtension> input) {
+    private List<WebHomeExtension> resolveDependencies(List<WebHomeExtension> input, Map<String, WebHomeExtension> installedMap, Map<String, State> statesMap) {
         List<WebHomeExtension> active = dedupe(input);
         Map<String, WebHomeExtension> selected = mapById(active);
         boolean changed;
@@ -356,9 +400,9 @@ public class WebHomeExtensionRegistry {
             changed = false;
             List<WebHomeExtension> removed = new ArrayList<>();
             for (WebHomeExtension extension : active) {
-                String reason = dependencyFailure(extension, selected);
+                String reason = dependencyFailure(extension, selected, installedMap, statesMap);
                 if (TextUtils.isEmpty(reason)) continue;
-                State state = state(extension.getId());
+                State state = statesMap.computeIfAbsent(extension.getId(), State::new);
                 state.status = "skipped";
                 state.reason = reason;
                 removed.add(extension);
@@ -367,61 +411,56 @@ public class WebHomeExtensionRegistry {
             active.removeAll(removed);
             selected = mapById(active);
         } while (changed);
-        return topoSort(active, selected);
+        return topoSort(active, selected, statesMap);
     }
 
-    private String dependencyFailure(WebHomeExtension extension, Map<String, WebHomeExtension> selected) {
+    private String dependencyFailure(WebHomeExtension extension, Map<String, WebHomeExtension> selected, Map<String, WebHomeExtension> installedMap, Map<String, State> statesMap) {
         for (String spec : extension.getDepends()) {
             String id = extension.dependencyId(spec);
             WebHomeExtension dependency = selected.get(id);
-            if (dependency == null) return dependencyReason(id);
+            if (dependency == null) return dependencyReason(id, installedMap, statesMap);
             if (dependency.getRunAtOrder() > extension.getRunAtOrder()) return "依赖注入时机更晚: " + id;
             if (!extension.acceptsDependency(dependency, spec)) return "依赖版本不满足: " + spec;
         }
         return "";
     }
 
-    private String dependencyReason(String id) {
-        WebHomeExtension extension = installed.get(id);
+    private String dependencyReason(String id, Map<String, WebHomeExtension> installedMap, Map<String, State> statesMap) {
+        WebHomeExtension extension = installedMap.get(id);
         if (extension == null) return "缺少依赖: " + id;
         if (!isExtensionEnabled(extension)) return "依赖未启用: " + id;
-        State state = states.get(id);
+        State state = statesMap.get(id);
         if (state != null && "unmatched".equals(state.status)) return "依赖未匹配当前站点: " + id;
         return "依赖不可用: " + id;
     }
 
-    private List<WebHomeExtension> topoSort(List<WebHomeExtension> input, Map<String, WebHomeExtension> selected) {
+    private List<WebHomeExtension> topoSort(List<WebHomeExtension> input, Map<String, WebHomeExtension> selected, Map<String, State> statesMap) {
         List<WebHomeExtension> sorted = new ArrayList<>(input);
         sorted.sort(Comparator.comparingInt(WebHomeExtension::getRunAtOrder).thenComparingInt(WebHomeExtension::getOrder));
         List<WebHomeExtension> result = new ArrayList<>();
         Set<String> visiting = new HashSet<>();
         Set<String> visited = new HashSet<>();
-        for (WebHomeExtension extension : sorted) if (!visit(extension, selected, visiting, visited, result)) return sorted;
+        for (WebHomeExtension extension : sorted) if (!visit(extension, selected, visiting, visited, result, statesMap)) return sorted;
         return result;
     }
 
-    private boolean visit(WebHomeExtension extension, Map<String, WebHomeExtension> selected, Set<String> visiting, Set<String> visited, List<WebHomeExtension> result) {
+    private boolean visit(WebHomeExtension extension, Map<String, WebHomeExtension> selected, Set<String> visiting, Set<String> visited, List<WebHomeExtension> result, Map<String, State> statesMap) {
         String id = extension.getId();
         if (visited.contains(id)) return true;
         if (!visiting.add(id)) {
-            state(id).status = "skipped";
-            state(id).reason = "依赖存在循环";
+            State state = statesMap.computeIfAbsent(id, State::new);
+            state.status = "skipped";
+            state.reason = "依赖存在循环";
             return false;
         }
         for (String spec : extension.getDepends()) {
             WebHomeExtension dependency = selected.get(extension.dependencyId(spec));
-            if (dependency != null && !visit(dependency, selected, visiting, visited, result)) return false;
+            if (dependency != null && !visit(dependency, selected, visiting, visited, result, statesMap)) return false;
         }
         visiting.remove(id);
         visited.add(id);
         if (!result.contains(extension)) result.add(extension);
         return true;
-    }
-
-    private void rememberInstalled(List<WebHomeExtension> extensions) {
-        for (WebHomeExtension extension : extensions) {
-            if (extension != null) installed.put(extension.getId(), extension);
-        }
     }
 
     private List<WebHomeExtension> dedupe(List<WebHomeExtension> extensions) {
