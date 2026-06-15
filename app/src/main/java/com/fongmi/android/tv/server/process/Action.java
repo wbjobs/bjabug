@@ -13,6 +13,7 @@ import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.bean.Keep;
 import com.fongmi.android.tv.bean.SyncOptions;
 import com.fongmi.android.tv.bean.Vod;
+import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.event.CastEvent;
 import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.event.ServerEvent;
@@ -302,7 +303,10 @@ public class Action implements Process {
         List<History> targets = History.arrayFrom(params.get("targets"));
         if (config.getUrl() == null) return;
         if (config.getUrl().equals(VodConfig.getUrl())) {
-            if (force) History.delete(config.getId());
+            if (force) {
+                History.delete(config.getId());
+                AppDatabase.get().getTrackDao().deleteAll();
+            }
             History.sync(targets);
             RefreshEvent.history();
         } else {
@@ -314,7 +318,10 @@ public class Action implements Process {
         return new Callback() {
             @Override
             public void success() {
-                if (force) History.delete(cid);
+                if (force) {
+                    History.delete(cid);
+                    AppDatabase.get().getTrackDao().deleteAll();
+                }
                 History.sync(targets);
                 RefreshEvent.history();
             }
