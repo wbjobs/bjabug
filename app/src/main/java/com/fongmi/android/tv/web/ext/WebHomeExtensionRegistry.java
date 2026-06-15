@@ -7,7 +7,9 @@ import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.setting.Setting;
-import com.fongmi.android.tv.utils.Task;
+import com.fongmi.android.tv.web.ext.WebHomeExtensionResolver.Node;
+import com.fongmi.android.tv.web.ext.WebHomeExtensionResolver.Resolution;
+import com.fongmi.android.tv.web.ext.WebHomeExtensionResolver.StatusReason;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.Prefers;
@@ -19,14 +21,29 @@ import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * Registry of WebHome userscript-style extensions injected into the home WebView.
+ *
+ * <p>State is published as an immutable {@link Generation}. Every mutating path — site switch
+ * ({@link #prepare}), global source change ({@link #setGlobalSources}) and refresh / enable-disable
+ * ({@link #refresh}, {@link #setExtensionEnabled}) — produces one internally-consistent generation
+ * and publishes it atomically. Loads run single-flight on {@link #loader} and are tagged with a
+ * generation token via {@link #generation}; a load whose token is stale when it finishes is dropped
+ * (its work is superseded), so {@code matched}/{@code ready} counts, per-extension status and the
+ * injected list can never drift apart or bleed across sites.
+ *
+ * <p>The ordering / dependency algorithm is delegated to the pure {@link WebHomeExtensionResolver};
+ * telemetry (inject timestamps, script logs, immediate enable/disable feedback) lives in a separate
+ * {@link #runtime} map and never touches the immutable generation.
+ */
 public class WebHomeExtensionRegistry {
 
     private static final WebHomeExtensionRegistry INSTANCE = new WebHomeExtensionRegistry();
@@ -34,33 +51,31 @@ public class WebHomeExtensionRegistry {
     private static final int SITE_ORDER_BASE = 10000;
     private static final int USER_ORDER_BASE = 20000;
 
-    private final Map<String, List<WebHomeExtension>> ready;
-    private final Map<String, WebHomeExtension> installed;
-    private final Map<String, State> states;
     private final List<String> events;
     private final Object lock;
+    private final ExecutorService loader;
+    private final AtomicInteger generation;
+    private final Map<String, Runtime> runtime;
 
-    private List<WebHomeExtension> globalExtensions;
+    private volatile Generation current;
+
     private JsonElement globalSources;
     private String globalBaseUrl;
     private String globalSignature;
-    private String lastSiteKey;
-    private boolean globalLoaded;
-    private int lastMatchedCount;
-    private int lastReadyCount;
-    private int lastSourceCount;
-    private long lastPreparedAt;
+    private String cachedGlobalSignature;
+    private List<WebHomeExtension> cachedGlobalExtensions;
 
     private WebHomeExtensionRegistry() {
-        this.ready = new ConcurrentHashMap<>();
-        this.installed = new ConcurrentHashMap<>();
-        this.states = new ConcurrentHashMap<>();
         this.events = new ArrayList<>();
         this.lock = new Object();
-        this.globalExtensions = Collections.emptyList();
+        this.loader = Executors.newSingleThreadExecutor();
+        this.generation = new AtomicInteger();
+        this.runtime = new ConcurrentHashMap<>();
+        this.current = Generation.empty();
         this.globalBaseUrl = "";
         this.globalSignature = "";
-        this.lastSiteKey = "";
+        this.cachedGlobalSignature = "";
+        this.cachedGlobalExtensions = Collections.emptyList();
     }
 
     public static WebHomeExtensionRegistry get() {
@@ -74,11 +89,10 @@ public class WebHomeExtensionRegistry {
             globalSources = sources == null || sources.isJsonNull() ? null : sources.deepCopy();
             globalBaseUrl = baseUrl == null ? "" : baseUrl;
             globalSignature = signature;
-            globalExtensions = Collections.emptyList();
-            globalLoaded = false;
-            ready.clear();
-            installed.clear();
-            states.clear();
+            cachedGlobalSignature = "";
+            cachedGlobalExtensions = Collections.emptyList();
+            generation.incrementAndGet();
+            current = Generation.empty();
             event("sources updated");
         }
     }
@@ -90,23 +104,23 @@ public class WebHomeExtensionRegistry {
         }
         String siteKey = site.getKey();
         if (!Setting.isWebHomeExtension()) {
-            ready.remove(siteKey);
+            publishIfCurrent(generation.get(), Generation.empty(siteKey));
             if (callback != null) App.post(callback);
             return;
         }
         if (!hasGlobalSources() && WebHomeExtensionSourceStore.enabledCount() == 0 && isEmpty(site.getExtensions())) {
-            ready.remove(siteKey);
-            installed.clear();
+            publishIfCurrent(generation.get(), Generation.empty(siteKey));
             if (callback != null) App.post(callback);
             return;
         }
-        Task.execute(() -> {
+        int token = generation.get();
+        loader.submit(() -> {
             try {
-                List<WebHomeExtension> items = load(site);
-                ready.put(siteKey, items);
-                SpiderDebug.log("webhome-ext", "prepared site=%s matched=%s ready=%s", siteKey, lastMatchedCount, items.size());
+                Generation g = compute(site);
+                publishIfCurrent(token, g);
+                SpiderDebug.log("webhome-ext", "prepared site=%s matched=%s ready=%s", siteKey, g.matchedCount, g.readyCount);
             } catch (Throwable e) {
-                ready.remove(siteKey);
+                publishIfCurrent(token, Generation.empty(siteKey));
                 event("prepare failed " + e.getMessage());
                 SpiderDebug.log("webhome-ext", "prepare failed site=%s error=%s", siteKey, e.getMessage());
             } finally {
@@ -116,37 +130,41 @@ public class WebHomeExtensionRegistry {
     }
 
     public void refresh(Site site, Runnable callback) {
+        generation.incrementAndGet();
         synchronized (lock) {
-            globalLoaded = false;
-            globalExtensions = Collections.emptyList();
-            ready.clear();
+            cachedGlobalSignature = "";
+            cachedGlobalExtensions = Collections.emptyList();
         }
         prepare(site == null || site.isEmpty() ? VodConfig.get().getHome() : site, callback);
     }
 
     public List<WebHomeExtension> get(String siteKey) {
         if (!Setting.isWebHomeExtension()) return Collections.emptyList();
-        List<WebHomeExtension> items = ready.get(siteKey);
-        return items == null ? Collections.emptyList() : items;
+        Generation g = current;
+        return g.siteKey.equals(siteKey) ? g.ready : Collections.emptyList();
     }
 
     public void clear() {
-        ready.clear();
         synchronized (lock) {
-            globalLoaded = false;
-            globalExtensions = Collections.emptyList();
+            generation.incrementAndGet();
+            current = Generation.empty();
+            cachedGlobalSignature = "";
+            cachedGlobalExtensions = Collections.emptyList();
+            events.clear();
             event("cache cleared");
         }
+        runtime.clear();
         Path.clear(Path.cache("webhome_ext"));
     }
 
     public void setExtensionEnabled(String id, boolean enabled) {
         if (TextUtils.isEmpty(id)) return;
         Prefers.put(prefKey(id), enabled);
-        ready.clear();
-        State state = state(id);
-        state.status = enabled ? "enabled" : "disabled";
-        state.reason = "";
+        Runtime r = runtime(id);
+        r.overlayStatus = enabled ? "enabled" : "disabled";
+        r.overlayReason = "";
+        r.overlayAt = System.currentTimeMillis();
+        generation.incrementAndGet();
         event((enabled ? "enabled " : "disabled ") + id);
     }
 
@@ -157,33 +175,32 @@ public class WebHomeExtensionRegistry {
     }
 
     public Snapshot snapshot() {
+        Generation g = current;
         List<Item> items = new ArrayList<>();
-        for (WebHomeExtension extension : installed.values()) {
-            State state = states.get(extension.getId());
-            items.add(new Item(extension, isExtensionEnabled(extension), state));
-        }
+        for (LoadState state : g.states.values()) items.add(item(g, state, runtime.get(state.ext.getId())));
         items.sort(Comparator.comparing(Item::sortKey));
+        List<String> log;
         synchronized (lock) {
-            return new Snapshot(
-                    Setting.isWebHomeExtension(),
-                    lastSiteKey,
-                    lastSourceCount,
-                    installed.size(),
-                    lastMatchedCount,
-                    lastReadyCount,
-                    lastPreparedAt,
-                    List.copyOf(items),
-                    List.copyOf(events)
-            );
+            log = List.copyOf(events);
         }
+        return new Snapshot(
+                Setting.isWebHomeExtension(),
+                g.siteKey,
+                g.sourceCount,
+                g.installedCount,
+                g.matchedCount,
+                g.readyCount,
+                g.preparedAt,
+                List.copyOf(items),
+                log
+        );
     }
 
     public void recordInject(WebHomeExtension extension, String siteKey, String targetRunAt) {
-        State state = state(extension.getId());
-        state.siteKey = siteKey;
-        state.status = "injected";
-        state.reason = targetRunAt;
-        state.lastInjectAt = System.currentTimeMillis();
+        Runtime r = runtime(extension.getId());
+        r.injectedSiteKey = siteKey == null ? "" : siteKey;
+        r.injectedRunAt = targetRunAt == null ? "" : targetRunAt;
+        r.lastInjectAt = System.currentTimeMillis();
         event("inject " + extension.getId() + " " + targetRunAt);
     }
 
@@ -196,72 +213,75 @@ public class WebHomeExtensionRegistry {
             event("script " + message);
             return;
         }
-        State state = state(id);
-        state.lastLog = message;
-        state.lastLogAt = System.currentTimeMillis();
+        Runtime r = runtime(id);
+        r.lastLog = message;
+        r.lastLogAt = System.currentTimeMillis();
         event("script " + id + " " + message);
     }
 
-    private List<WebHomeExtension> load(Site site) {
+    private void publishIfCurrent(int token, Generation g) {
+        synchronized (lock) {
+            if (generation.get() == token) current = g;
+        }
+    }
+
+    private Generation compute(Site site) {
         String siteKey = site.getKey();
         List<WebHomeExtension> all = new ArrayList<>();
         all.addAll(loadGlobalExtensions());
         all.addAll(loadSiteExtensions(site));
         all.addAll(loadUserExtensions(site));
-        installed.clear();
-        rememberInstalled(all);
 
-        List<WebHomeExtension> matched = new ArrayList<>();
-        for (WebHomeExtension extension : dedupe(all)) {
-            State state = state(extension.getId());
-            state.siteKey = siteKey;
-            if (!extension.matches(siteKey)) {
-                state.status = "unmatched";
-                state.reason = "";
-            } else if (!isExtensionEnabled(extension)) {
-                state.status = "disabled";
-                state.reason = "";
-            } else {
-                matched.add(extension);
-                state.status = "matched";
-                state.reason = "";
-            }
+        List<WebHomeExtension> deduped = dedupe(all);
+        Map<String, WebHomeExtension> byId = new LinkedHashMap<>();
+        for (WebHomeExtension extension : deduped) byId.put(extension.getId(), extension);
+
+        List<Node> nodes = new ArrayList<>();
+        for (WebHomeExtension extension : deduped) nodes.add(new ExtNode(extension));
+        Resolution resolution = WebHomeExtensionResolver.resolve(nodes, siteKey);
+
+        List<WebHomeExtension> ready = new ArrayList<>();
+        for (Node node : resolution.ready) ready.add(((ExtNode) node).ext);
+
+        Map<String, LoadState> states = new LinkedHashMap<>();
+        for (Map.Entry<String, StatusReason> entry : resolution.states.entrySet()) {
+            WebHomeExtension extension = byId.get(entry.getKey());
+            if (extension == null) continue;
+            states.put(entry.getKey(), new LoadState(extension, entry.getValue().status, entry.getValue().reason));
         }
 
-        List<WebHomeExtension> resolved = resolveDependencies(matched);
-        for (WebHomeExtension extension : resolved) {
-            State state = state(extension.getId());
-            state.status = "ready";
-            state.reason = "";
-        }
-        synchronized (lock) {
-            lastSiteKey = siteKey;
-            lastSourceCount = sourceCount(site);
-            lastMatchedCount = matched.size();
-            lastReadyCount = resolved.size();
-            lastPreparedAt = System.currentTimeMillis();
-        }
-        return resolved;
+        return new Generation(siteKey, sourceCount(site), byId.size(), resolution.matchedCount, resolution.readyCount, System.currentTimeMillis(), List.copyOf(ready), Collections.unmodifiableMap(states));
     }
 
     private List<WebHomeExtension> loadGlobalExtensions() {
+        JsonElement sources;
+        String baseUrl;
+        String signature;
         synchronized (lock) {
-            if (globalLoaded) return new ArrayList<>(globalExtensions);
-            if (!hasGlobalSources()) {
-                globalLoaded = true;
-                globalExtensions = Collections.emptyList();
-                return Collections.emptyList();
+            signature = globalSignature;
+            baseUrl = globalBaseUrl;
+            sources = globalSources == null ? null : globalSources.deepCopy();
+            if (cachedGlobalSignature.equals(signature)) return new ArrayList<>(cachedGlobalExtensions);
+        }
+        if (isEmpty(sources)) {
+            synchronized (lock) {
+                if (globalSignature.equals(signature)) {
+                    cachedGlobalSignature = signature;
+                    cachedGlobalExtensions = Collections.emptyList();
+                }
             }
+            return Collections.emptyList();
         }
         List<WebHomeExtension> result = new ArrayList<>();
         Order order = new Order(0);
-        for (JsonElement element : elements(globalSources)) loadElement(result, element, "", globalBaseUrl, false, false, order);
+        for (JsonElement element : elements(sources)) loadElement(result, element, "", baseUrl, false, false, order);
         synchronized (lock) {
-            globalExtensions = List.copyOf(result);
-            globalLoaded = true;
-            event("global loaded " + result.size());
+            if (globalSignature.equals(signature)) {
+                cachedGlobalSignature = signature;
+                cachedGlobalExtensions = List.copyOf(result);
+                event("global loaded " + result.size());
+            }
         }
-        rememberInstalled(result);
         return result;
     }
 
@@ -348,92 +368,10 @@ public class WebHomeExtensionRegistry {
         return result;
     }
 
-    private List<WebHomeExtension> resolveDependencies(List<WebHomeExtension> input) {
-        List<WebHomeExtension> active = dedupe(input);
-        Map<String, WebHomeExtension> selected = mapById(active);
-        boolean changed;
-        do {
-            changed = false;
-            List<WebHomeExtension> removed = new ArrayList<>();
-            for (WebHomeExtension extension : active) {
-                String reason = dependencyFailure(extension, selected);
-                if (TextUtils.isEmpty(reason)) continue;
-                State state = state(extension.getId());
-                state.status = "skipped";
-                state.reason = reason;
-                removed.add(extension);
-                changed = true;
-            }
-            active.removeAll(removed);
-            selected = mapById(active);
-        } while (changed);
-        return topoSort(active, selected);
-    }
-
-    private String dependencyFailure(WebHomeExtension extension, Map<String, WebHomeExtension> selected) {
-        for (String spec : extension.getDepends()) {
-            String id = extension.dependencyId(spec);
-            WebHomeExtension dependency = selected.get(id);
-            if (dependency == null) return dependencyReason(id);
-            if (dependency.getRunAtOrder() > extension.getRunAtOrder()) return "依赖注入时机更晚: " + id;
-            if (!extension.acceptsDependency(dependency, spec)) return "依赖版本不满足: " + spec;
-        }
-        return "";
-    }
-
-    private String dependencyReason(String id) {
-        WebHomeExtension extension = installed.get(id);
-        if (extension == null) return "缺少依赖: " + id;
-        if (!isExtensionEnabled(extension)) return "依赖未启用: " + id;
-        State state = states.get(id);
-        if (state != null && "unmatched".equals(state.status)) return "依赖未匹配当前站点: " + id;
-        return "依赖不可用: " + id;
-    }
-
-    private List<WebHomeExtension> topoSort(List<WebHomeExtension> input, Map<String, WebHomeExtension> selected) {
-        List<WebHomeExtension> sorted = new ArrayList<>(input);
-        sorted.sort(Comparator.comparingInt(WebHomeExtension::getRunAtOrder).thenComparingInt(WebHomeExtension::getOrder));
-        List<WebHomeExtension> result = new ArrayList<>();
-        Set<String> visiting = new HashSet<>();
-        Set<String> visited = new HashSet<>();
-        for (WebHomeExtension extension : sorted) if (!visit(extension, selected, visiting, visited, result)) return sorted;
-        return result;
-    }
-
-    private boolean visit(WebHomeExtension extension, Map<String, WebHomeExtension> selected, Set<String> visiting, Set<String> visited, List<WebHomeExtension> result) {
-        String id = extension.getId();
-        if (visited.contains(id)) return true;
-        if (!visiting.add(id)) {
-            state(id).status = "skipped";
-            state(id).reason = "依赖存在循环";
-            return false;
-        }
-        for (String spec : extension.getDepends()) {
-            WebHomeExtension dependency = selected.get(extension.dependencyId(spec));
-            if (dependency != null && !visit(dependency, selected, visiting, visited, result)) return false;
-        }
-        visiting.remove(id);
-        visited.add(id);
-        if (!result.contains(extension)) result.add(extension);
-        return true;
-    }
-
-    private void rememberInstalled(List<WebHomeExtension> extensions) {
-        for (WebHomeExtension extension : extensions) {
-            if (extension != null) installed.put(extension.getId(), extension);
-        }
-    }
-
     private List<WebHomeExtension> dedupe(List<WebHomeExtension> extensions) {
         LinkedHashMap<String, WebHomeExtension> map = new LinkedHashMap<>();
         for (WebHomeExtension extension : extensions) if (extension != null) map.put(extension.getId(), extension);
         return new ArrayList<>(map.values());
-    }
-
-    private Map<String, WebHomeExtension> mapById(List<WebHomeExtension> extensions) {
-        Map<String, WebHomeExtension> map = new HashMap<>();
-        for (WebHomeExtension extension : extensions) map.put(extension.getId(), extension);
-        return map;
     }
 
     private void add(List<WebHomeExtension> result, WebHomeExtension extension) {
@@ -495,11 +433,35 @@ public class WebHomeExtensionRegistry {
     }
 
     private int sourceCount(Site site) {
-        return WebHomeExtensionSourceStore.enabledCount(site.getKey()) + elements(globalSources).size() + elements(site.getExtensions()).size();
+        int global;
+        synchronized (lock) {
+            global = elements(globalSources).size();
+        }
+        return WebHomeExtensionSourceStore.enabledCount(site.getKey()) + global + elements(site.getExtensions()).size();
     }
 
-    private State state(String id) {
-        return states.computeIfAbsent(id, State::new);
+    private Runtime runtime(String id) {
+        return runtime.computeIfAbsent(id, key -> new Runtime());
+    }
+
+    private Item item(Generation g, LoadState state, Runtime r) {
+        WebHomeExtension extension = state.ext;
+        String status = state.status;
+        String reason = state.reason;
+        long time = g.preparedAt;
+        if (r != null) {
+            if (r.lastInjectAt >= time && r.injectedSiteKey.equals(g.siteKey)) {
+                status = "injected";
+                reason = r.injectedRunAt;
+                time = r.lastInjectAt;
+            }
+            if (r.overlayAt >= time && !TextUtils.isEmpty(r.overlayStatus)) {
+                status = r.overlayStatus;
+                reason = r.overlayReason;
+            }
+        }
+        return new Item(extension, isExtensionEnabled(extension), g.siteKey, status, reason,
+                r == null ? "" : r.lastLog, r == null ? 0 : r.lastInjectAt, r == null ? 0 : r.lastLogAt);
     }
 
     private String prefKey(String id) {
@@ -514,6 +476,49 @@ public class WebHomeExtensionRegistry {
         SpiderDebug.log("webhome-ext", message);
     }
 
+    private final class ExtNode implements Node {
+        private final WebHomeExtension ext;
+
+        private ExtNode(WebHomeExtension ext) {
+            this.ext = ext;
+        }
+
+        @Override
+        public String id() {
+            return ext.getId();
+        }
+
+        @Override
+        public int runAtOrder() {
+            return ext.getRunAtOrder();
+        }
+
+        @Override
+        public int order() {
+            return ext.getOrder();
+        }
+
+        @Override
+        public List<String> depends() {
+            return ext.getDepends();
+        }
+
+        @Override
+        public boolean matches(String siteKey) {
+            return ext.matches(siteKey);
+        }
+
+        @Override
+        public boolean enabled() {
+            return isExtensionEnabled(ext);
+        }
+
+        @Override
+        public String version() {
+            return ext.getVersion();
+        }
+    }
+
     private static class Order {
         private int value;
 
@@ -526,18 +531,57 @@ public class WebHomeExtensionRegistry {
         }
     }
 
-    private static class State {
-        private final String id;
-        private String siteKey = "";
-        private String status = "";
-        private String reason = "";
-        private String lastLog = "";
-        private long lastInjectAt;
-        private long lastLogAt;
+    private static final class Generation {
+        private final String siteKey;
+        private final int sourceCount;
+        private final int installedCount;
+        private final int matchedCount;
+        private final int readyCount;
+        private final long preparedAt;
+        private final List<WebHomeExtension> ready;
+        private final Map<String, LoadState> states;
 
-        private State(String id) {
-            this.id = id;
+        private Generation(String siteKey, int sourceCount, int installedCount, int matchedCount, int readyCount, long preparedAt, List<WebHomeExtension> ready, Map<String, LoadState> states) {
+            this.siteKey = siteKey;
+            this.sourceCount = sourceCount;
+            this.installedCount = installedCount;
+            this.matchedCount = matchedCount;
+            this.readyCount = readyCount;
+            this.preparedAt = preparedAt;
+            this.ready = ready;
+            this.states = states;
         }
+
+        private static Generation empty() {
+            return empty("");
+        }
+
+        private static Generation empty(String siteKey) {
+            return new Generation(siteKey == null ? "" : siteKey, 0, 0, 0, 0, System.currentTimeMillis(), List.of(), Map.of());
+        }
+    }
+
+    private static final class LoadState {
+        private final WebHomeExtension ext;
+        private final String status;
+        private final String reason;
+
+        private LoadState(WebHomeExtension ext, String status, String reason) {
+            this.ext = ext;
+            this.status = status == null ? "" : status;
+            this.reason = reason == null ? "" : reason;
+        }
+    }
+
+    private static final class Runtime {
+        private volatile String injectedSiteKey = "";
+        private volatile String injectedRunAt = "";
+        private volatile String overlayStatus = "";
+        private volatile String overlayReason = "";
+        private volatile String lastLog = "";
+        private volatile long lastInjectAt;
+        private volatile long overlayAt;
+        private volatile long lastLogAt;
     }
 
     public static class Snapshot {
@@ -585,7 +629,7 @@ public class WebHomeExtensionRegistry {
         public final long lastInjectAt;
         public final long lastLogAt;
 
-        private Item(WebHomeExtension extension, boolean enabled, State state) {
+        private Item(WebHomeExtension extension, boolean enabled, String siteKey, String status, String reason, String lastLog, long lastInjectAt, long lastLogAt) {
             this.id = extension.getId();
             this.name = extension.getName();
             this.version = extension.getVersion();
@@ -599,12 +643,12 @@ public class WebHomeExtensionRegistry {
             this.defaultEnabled = extension.isDefaultEnabled();
             this.siteScoped = extension.isSiteScoped();
             this.remote = extension.isRemote();
-            this.siteKey = state == null ? "" : state.siteKey;
-            this.status = state == null ? "" : state.status;
-            this.reason = state == null ? "" : state.reason;
-            this.lastLog = state == null ? "" : state.lastLog;
-            this.lastInjectAt = state == null ? 0 : state.lastInjectAt;
-            this.lastLogAt = state == null ? 0 : state.lastLogAt;
+            this.siteKey = siteKey == null ? "" : siteKey;
+            this.status = status == null ? "" : status;
+            this.reason = reason == null ? "" : reason;
+            this.lastLog = lastLog == null ? "" : lastLog;
+            this.lastInjectAt = lastInjectAt;
+            this.lastLogAt = lastLogAt;
         }
 
         private String sortKey() {

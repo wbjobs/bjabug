@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(javac -version)",
+      "Bash(echo \"JAVA_HOME=$JAVA_HOME\")",
+      "Read(//c/Program Files/**)",
+      "Read(//c/Program Files/Android/Android Studio/**)",
+      "Read(//e/claudeCoding/my-worktrees/bjabug-6/opus-bench-bjabug-6-opus-20260615-082153/$LOCALAPPDATA/Programs/**)",
+      "Bash(\"/c/Program Files/Android/Android Studio/jbr/bin/javac.exe\" -version)",
+      "Read(//d/developsoftware/**)",
+      "Read(//c/Users/Lenovo/.gradle/**)",
+      "Read(//e/claudeCoding/my-worktrees/bjabug-6/opus-bench-bjabug-6-opus-20260615-082153/$USERPROFILE/.gradle/jdks/**)",
+      "Bash(/d/developsoftware/jdk21/bin/javac.exe -version)",
+      "Bash(find /d/developsoftware/MavenRepository -iname junit-4*.jar)",
+      "Bash(find /d/developsoftware/MavenRepository -iname hamcrest-core-*.jar)",
+      "Bash(echo $JAVA_HOME)",
+      "Bash(/d/developsoftware/jdk21/bin/java -version)",
+      "Bash(JH=/d/developsoftware/jdk21)",
+      "Bash(JUNIT='D:\\\\developsoftware\\\\MavenRepository\\\\junit\\\\junit\\\\4.13.2\\\\junit-4.13.2.jar')",
+      "Bash(HAM='D:\\\\developsoftware\\\\MavenRepository\\\\org\\\\hamcrest\\\\hamcrest-core\\\\1.3\\\\hamcrest-core-1.3.jar')",
+      "Bash(rm -rf build_tmp_resolver)",
+      "Bash(mkdir -p build_tmp_resolver)"
+    ]
+  }
+}
