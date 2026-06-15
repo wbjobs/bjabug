@@ -85,10 +85,12 @@ public class WebHomeInlineVodStore {
 
     private static Map<String, String> headers(String url, HeaderSpec headerSpec) {
         Map<String, String> result = HeaderPolicy.withDefaultUa(headerSpec.headers);
-        boolean hasCookie = hasHeader(result, HttpHeaders.COOKIE);
-        if (headerSpec.includeCookies && !hasCookie) {
-            String cookie = CookieBridge.get(url);
-            if (!TextUtils.isEmpty(cookie)) result.put("Cookie", cookie);
+        if (headerSpec.includeCookies) {
+            String merged = CookieBridge.merge(header(result, HttpHeaders.COOKIE), CookieBridge.get(url));
+            if (!TextUtils.isEmpty(merged)) {
+                result.keySet().removeIf(HttpHeaders.COOKIE::equalsIgnoreCase);
+                result.put("Cookie", merged);
+            }
         }
         addBrowserCodeHeader(result);
         return result;

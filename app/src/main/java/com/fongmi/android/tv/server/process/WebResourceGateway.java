@@ -38,14 +38,14 @@ public class WebResourceGateway implements Process {
             Map<String, String> headers = HeaderPolicy.withDefaultUa(HeaderPolicy.parse(params.get("headers")));
             copyRange(session, headers);
             Request.Builder builder = new Request.Builder().url(target).headers(HeaderPolicy.of(headers));
-            CookieBridge.apply(builder.build().url(), builder, "include".equals(params.get("credentials")), HeaderPolicy.hasCookie(headers));
+            CookieBridge.apply(builder.build().url(), builder, "include".equals(params.get("credentials")));
             builder.method(getMethod(session), getBody(session, builder.build().headers(), files));
             Request request = builder.build();
             long start = System.currentTimeMillis();
             SpiderDebug.log("web-resource", "%s %s", request.method(), request.url());
             response = OkHttp.client().newCall(request).execute();
             SpiderDebug.log("web-resource", "%s %s -> %s in %sms", request.method(), request.url(), response.code(), System.currentTimeMillis() - start);
-            CookieBridge.set(target, response.headers());
+            CookieBridge.set(response);
             return cors(toResponse(response), session);
         } catch (Throwable e) {
             if (response != null) response.close();

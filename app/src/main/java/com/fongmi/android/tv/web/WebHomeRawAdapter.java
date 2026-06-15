@@ -74,7 +74,7 @@ public class WebHomeRawAdapter {
             long start = System.currentTimeMillis();
             SpiderDebug.log("webhome-raw", "%s %s upstream=%s noCache=%s", request.method(), webRequest.getUrl(), target.upstream, noCache);
             response = client().newCall(request).execute();
-            CookieBridge.set(target.upstream, response.headers());
+            CookieBridge.set(response);
             WebResourceResponse result = toWebResponse(webRequest, target, response);
             SpiderDebug.log("webhome-raw", "%s -> %s in %sms cache=%s", target.upstream, response.code(), System.currentTimeMillis() - start, response.cacheResponse() != null);
             return result;
@@ -89,7 +89,7 @@ public class WebHomeRawAdapter {
         Map<String, String> headers = buildHeaders(webRequest.getRequestHeaders());
         Request.Builder builder = new Request.Builder().url(target.upstream).headers(HeaderPolicy.of(headers));
         HttpUrl url = HttpUrl.parse(target.upstream);
-        if (url != null) CookieBridge.apply(url, builder, true, HeaderPolicy.hasCookie(headers));
+        if (url != null) CookieBridge.apply(url, builder, true);
         if (noCache) {
             builder.cacheControl(CacheControl.FORCE_NETWORK);
             builder.header(HttpHeaders.CACHE_CONTROL, "no-cache");

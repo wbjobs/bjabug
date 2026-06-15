@@ -40,8 +40,4 @@ public class HeaderPolicy {
         if (!hasUa) result.put(HttpHeaders.USER_AGENT, Setting.getUa().isEmpty() ? PlayerHelper.getDefaultUa() : Setting.getUa());
         return result;
     }
-
-    public static boolean hasCookie(Map<String, String> headers) {
-        return headers.keySet().stream().anyMatch(HttpHeaders.COOKIE::equalsIgnoreCase);
-    }
 }

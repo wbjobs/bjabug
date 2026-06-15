@@ -50,7 +50,7 @@ public class WebCall {
             Map<String, String> headers = HeaderPolicy.withDefaultUa(HeaderPolicy.parse(payload.get("headers")));
             setDefaultEncoding(headers);
             Request.Builder builder = new Request.Builder().url(url).headers(HeaderPolicy.of(headers));
-            CookieBridge.apply(builder.build().url(), builder, include, HeaderPolicy.hasCookie(headers));
+            CookieBridge.apply(builder.build().url(), builder, include);
             builder.method(getMethod(method), getBody(getMethod(method), body, builder.build().headers()));
             request = builder.build();
             start = System.currentTimeMillis();
@@ -58,7 +58,7 @@ public class WebCall {
             SpiderDebug.log("webhome-net", "%s %s include=%s timeout=%ss headers=%s", request.method(), request.url(), include, timeout, request.headers().names());
             response = client(timeout).newCall(request).execute();
             SpiderDebug.log("webhome-net", "%s %s -> %s in %sms", request.method(), request.url(), response.code(), System.currentTimeMillis() - start);
-            CookieBridge.set(url, response.headers());
+            CookieBridge.set(response);
             dispatch(controller, "NATIVE_DONE", request.method(), response.request().url().toString(), response.code(), System.currentTimeMillis() - start, responseInfo(response));
             return toJson(response, responseType);
         } catch (Throwable e) {

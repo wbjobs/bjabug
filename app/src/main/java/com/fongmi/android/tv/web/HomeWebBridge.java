@@ -151,7 +151,7 @@ public class HomeWebBridge {
     private String playUrl(JsonObject payload) {
         String url = Json.safeString(payload, "url");
         String title = Json.safeString(payload, "title");
-        if (payload.has("headers") || "include".equals(Json.safeString(payload, "credentials"))) url = resourceUrl(url, payload.toString());
+        if (payload.has("headers") || "include".equals(Json.safeString(payload, "credentials"))) WebHomePushStore.put(url, payload);
         final String playUrl = url;
         final String playTitle = TextUtils.isEmpty(title) ? playUrl : title;
         SpiderDebug.log("webhome", "player.playUrl title=%s url=%s", playTitle, playUrl);

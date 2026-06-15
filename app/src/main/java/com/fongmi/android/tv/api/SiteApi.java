@@ -16,6 +16,7 @@ import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Sniffer;
 import com.fongmi.android.tv.web.WebHomeInlineVodStore;
+import com.fongmi.android.tv.web.WebHomePushStore;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.net.OkHttp;
@@ -172,6 +173,8 @@ public class SiteApi {
             result.setUrl(id);
             result.setParse(0);
             result.setFlag(flag);
+            Map<String, String> pushHeaders = WebHomePushStore.headers(id);
+            if (!pushHeaders.isEmpty()) result.setHeader(pushHeaders);
             result.setUrl(Source.get().fetch(result));
             SpiderDebug.log("player", result.toString());
             return result;
