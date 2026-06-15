@@ -10,6 +10,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.databinding.AdapterVodBinding;
+import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.utils.ImgUtil;
 
 public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.ViewHolder> {
@@ -53,6 +54,7 @@ public class HistoryAdapter extends BaseDiffAdapter<History, HistoryAdapter.View
         super.clear();
         setDelete(false);
         History.delete(VodConfig.getCid());
+        AppDatabase.get().getTrackDao().deleteAll();
     }
 
     @NonNull
