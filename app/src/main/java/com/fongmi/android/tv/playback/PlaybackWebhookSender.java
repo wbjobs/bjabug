@@ -10,7 +10,9 @@ import com.google.gson.JsonObject;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.MediaType;
 import okhttp3.Request;
@@ -24,7 +26,8 @@ public final class PlaybackWebhookSender {
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
 
     private final Map<String, Runnable> progressTasks = new ConcurrentHashMap<>();
-    private final Map<String, Object> endpointLocks = new ConcurrentHashMap<>();
+    private final Map<String, LinkedBlockingQueue<Delivery>> endpointQueues = new ConcurrentHashMap<>();
+    private final Map<String, AtomicBoolean> endpointDraining = new ConcurrentHashMap<>();
 
     public void sendImmediate(PlaybackRecord record) {
         if (!ViewingRecordSyncStore.isEnabled()) return;
@@ -95,13 +98,31 @@ public final class PlaybackWebhookSender {
     }
 
     private void enqueue(WebhookConfig config, Delivery first, Delivery second) {
-        Task.execute(() -> {
-            Object lock = endpointLocks.computeIfAbsent(config.id, key -> new Object());
-            synchronized (lock) {
-                if (first != null && !TextUtils.isEmpty(first.payload)) deliver(config, first);
-                if (second != null && !TextUtils.isEmpty(second.payload)) deliver(config, second);
+        LinkedBlockingQueue<Delivery> queue = endpointQueues.computeIfAbsent(config.id, k -> new LinkedBlockingQueue<>());
+        if (first != null && !TextUtils.isEmpty(first.payload)) queue.add(first);
+        if (second != null && !TextUtils.isEmpty(second.payload)) queue.add(second);
+        scheduleDrain(config, queue);
+    }
+
+    private void scheduleDrain(WebhookConfig config, LinkedBlockingQueue<Delivery> queue) {
+        AtomicBoolean draining = endpointDraining.computeIfAbsent(config.id, k -> new AtomicBoolean(false));
+        if (draining.compareAndSet(false, true)) {
+            Task.execute(() -> drain(config, queue, draining));
+        }
+    }
+
+    private void drain(WebhookConfig config, LinkedBlockingQueue<Delivery> queue, AtomicBoolean draining) {
+        try {
+            Delivery d;
+            while ((d = queue.poll()) != null) {
+                deliver(config, d);
             }
-        });
+        } finally {
+            draining.set(false);
+            if (!queue.isEmpty()) {
+                scheduleDrain(config, queue);
+            }
+        }
     }
 
     private void deliver(WebhookConfig config, Delivery delivery) {
